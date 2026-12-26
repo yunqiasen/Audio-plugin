@@ -9,7 +9,7 @@ test('entry exports only provider factory functions and non-function _internal',
   );
   assert.deepEqual(
     exportedFunctions.map(([exportName]) => exportName),
-    ['NoizProvider'],
+    ['NoizProvider', 'XiaomiProvider'],
   );
   assert.equal(typeof pluginModule._internal, 'object');
   assert.notEqual(pluginModule._internal, null);

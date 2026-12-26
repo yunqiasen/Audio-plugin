@@ -66,7 +66,9 @@ function buildIsolatedSandboxEnv(sandboxHome, magpieBunPath) {
 
 const TEST_RAW_KEY = '550e8400-e29b-41d4-a716-446655440000$sandbox@example.com';
 const TEST_B64_KEY = Buffer.from(TEST_RAW_KEY, 'utf8').toString('base64');
+const TEST_XIAOMI_KEY = 'sk-sandbox-xiaomi-key';
 const FAKE_MP3_BYTES = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]);
+const FAKE_MP3_BASE64 = FAKE_MP3_BYTES.toString('base64');
 const BINARY_UPLOAD_BYTES = Buffer.from([0x00, 0xff, 0xfe, 0x80, 0x11, 0x22, 0x33, 0x44, 0x99]);
 
 async function startFakeNoizHttpServer() {
@@ -103,6 +105,9 @@ async function startFakeNoizHttpServer() {
         },
       });
     }
+    if (entry.method === 'GET' && entry.pathname === '/v1/models') {
+      return writeJson(200, { object: 'list', data: [] });
+    }
     if (entry.method === 'POST' && entry.pathname === '/v1/text-to-speech') {
       response.writeHead(200, {
         'content-type': 'audio/mpeg',
@@ -129,6 +134,28 @@ async function startFakeNoizHttpServer() {
         message: 'success',
         data: { emotion_enhance: `[Happy:8]:${body.text}` },
       });
+    }
+    if (entry.method === 'POST' && entry.pathname === '/v1/chat/completions') {
+      const body = JSON.parse(entry.textBody);
+      if (String(body.model || '').startsWith('mimo-v2.5-tts')) {
+        return writeJson(200, {
+          id: 'chatcmpl-sandbox-xiaomi',
+          object: 'chat.completion',
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              finish_reason: 'stop',
+              message: {
+                role: 'assistant',
+                content: '',
+                audio: { id: 'audio-sandbox', data: FAKE_MP3_BASE64 },
+              },
+            },
+          ],
+        });
+      }
+      return writeJson(400, { error: { message: `unexpected Xiaomi model ${body.model}` } });
     }
     return writeJson(404, { code: 404, message: `unhandled ${entry.method} ${entry.pathname}` });
   });
@@ -228,7 +255,7 @@ async function runSandboxE2E() {
   let serveChild = null;
   let serveLogs = '';
   let summary = null;
-  const secrets = [TEST_RAW_KEY, TEST_B64_KEY];
+  const secrets = [TEST_RAW_KEY, TEST_B64_KEY, TEST_XIAOMI_KEY];
 
   const onSignal = () => {
     if (serveChild && serveChild.exitCode === null && serveChild.signalCode === null) {
@@ -277,6 +304,10 @@ async function runSandboxE2E() {
             accountId: 'sandbox@example.com',
             metadata: { email: 'sandbox@example.com' },
           },
+          'xiaomi-plugin': {
+            type: 'api',
+            key: TEST_XIAOMI_KEY,
+          },
         },
         null,
         2,
@@ -289,7 +320,7 @@ async function runSandboxE2E() {
     const loadedEntry = pluginInspect.loaded?.find((entry) => entry.spec === PLUGIN_DIR);
     assert.ok(loadedEntry, `plugin not loaded in magpie plugin --json: ${pluginInspectRaw}`);
     assert.equal(loadedEntry.error, undefined);
-    assert.deepEqual(loadedEntry.provides, ['noiz']);
+    assert.deepEqual([...loadedEntry.provides].sort(), ['noiz', 'xiaomi-plugin']);
 
     serveChild = spawn(MAGPIE_BIN, ['serve'], {
       env: sandboxEnv,
@@ -316,6 +347,11 @@ async function runSandboxE2E() {
     const noizProviderInfo = postServeInspect.providers?.find((entry) => entry.id === 'noiz');
     assert.ok(noizProviderInfo, `noiz provider missing after serve: ${JSON.stringify(postServeInspect)}`);
     assert.equal(noizProviderInfo.signedIn, true);
+    const xiaomiProviderInfo = postServeInspect.providers?.find(
+      (entry) => entry.id === 'xiaomi-plugin',
+    );
+    assert.ok(xiaomiProviderInfo, `xiaomi provider missing after serve: ${JSON.stringify(postServeInspect)}`);
+    assert.equal(xiaomiProviderInfo.signedIn, true);
 
     const listByKind = async (kind) => {
       const resp = await fetch(`${SANDBOX_BASE}/v1/models?kind=${kind}`, {
@@ -329,7 +365,12 @@ async function runSandboxE2E() {
     const speechModels = await listByKind('speech');
     const transcriptionModels = await listByKind('transcription');
     const chatModels = await listByKind('chat');
-    assert.deepEqual(speechModels, ['noiz/noiz-tts']);
+    assert.deepEqual(speechModels, [
+      'noiz/noiz-tts',
+      'xiaomi-plugin/xiaomi-tts',
+      'xiaomi-plugin/xiaomi-tts-voiceclone',
+      'xiaomi-plugin/xiaomi-tts-voicedesign',
+    ]);
     assert.deepEqual(transcriptionModels, ['noiz/noiz-transcribe']);
     assert.deepEqual(chatModels, ['noiz/noiz-emotion-enhance', 'noiz/noiz-voices']);
 
@@ -361,6 +402,97 @@ async function runSandboxE2E() {
     assert.equal(ttsForm.get('voice_id'), '77e15f2c');
     assert.equal(ttsForm.get('target_lang'), 'zh');
     assert.deepEqual(JSON.parse(ttsForm.get('emo')), { Joy: 0.7 });
+
+    const xiaomiTtsResp = await fetch(`${SANDBOX_BASE}/v1/audio/speech`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer magpie',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'xiaomi-plugin/xiaomi-tts',
+        input: '小米沙盒测试语音',
+        voice: '冰糖',
+        response_format: 'mp3',
+      }),
+    });
+    assert.equal(
+      xiaomiTtsResp.status,
+      200,
+      `Xiaomi TTS failed: ${await xiaomiTtsResp.clone().text().catch(() => '')}`,
+    );
+    assert.equal(xiaomiTtsResp.headers.get('content-type'), 'audio/mpeg');
+    assert.deepEqual(Buffer.from(await xiaomiTtsResp.arrayBuffer()), FAKE_MP3_BYTES);
+    const xiaomiUpstream = fakeServer.recordedRequests.find(
+      (req) => req.pathname === '/v1/chat/completions',
+    );
+    assert.ok(xiaomiUpstream);
+    assert.equal(xiaomiUpstream.headers.authorization, `Bearer ${TEST_XIAOMI_KEY}`);
+    const xiaomiBody = JSON.parse(xiaomiUpstream.textBody);
+    assert.equal(xiaomiBody.model, 'mimo-v2.5-tts');
+    assert.deepEqual(xiaomiBody.messages, [{ role: 'assistant', content: '小米沙盒测试语音' }]);
+    assert.deepEqual(xiaomiBody.audio, { format: 'mp3', voice: '冰糖' });
+
+    const xiaomiCloneResp = await fetch(`${SANDBOX_BASE}/v1/audio/speech`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer magpie',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'xiaomi-plugin/xiaomi-tts-voiceclone',
+        input: '克隆沙盒测试语音',
+        voice: `data:audio/mpeg;base64,${FAKE_MP3_BASE64}`,
+        response_format: 'mp3',
+      }),
+    });
+    assert.equal(
+      xiaomiCloneResp.status,
+      200,
+      `Xiaomi voiceclone failed: ${await xiaomiCloneResp.clone().text().catch(() => '')}`,
+    );
+    assert.deepEqual(Buffer.from(await xiaomiCloneResp.arrayBuffer()), FAKE_MP3_BYTES);
+    const xiaomiCloneUpstream = fakeServer.recordedRequests
+      .filter((req) => req.pathname === '/v1/chat/completions')
+      .at(-1);
+    assert.ok(xiaomiCloneUpstream);
+    const xiaomiCloneBody = JSON.parse(xiaomiCloneUpstream.textBody);
+    assert.equal(xiaomiCloneBody.model, 'mimo-v2.5-tts-voiceclone');
+    assert.equal(
+      xiaomiCloneBody.audio.voice,
+      `data:audio/mpeg;base64,${FAKE_MP3_BASE64}`,
+    );
+
+    const xiaomiDesignResp = await fetch(`${SANDBOX_BASE}/v1/audio/speech`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer magpie',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'xiaomi-plugin/xiaomi-tts-voicedesign',
+        input: '设计音色沙盒测试语音',
+        voice_description: '一位温暖自然的中文男声',
+        response_format: 'mp3',
+      }),
+    });
+    assert.equal(
+      xiaomiDesignResp.status,
+      200,
+      `Xiaomi voicedesign failed: ${await xiaomiDesignResp.clone().text().catch(() => '')}`,
+    );
+    assert.deepEqual(Buffer.from(await xiaomiDesignResp.arrayBuffer()), FAKE_MP3_BYTES);
+    const xiaomiDesignUpstream = fakeServer.recordedRequests
+      .filter((req) => req.pathname === '/v1/chat/completions')
+      .at(-1);
+    assert.ok(xiaomiDesignUpstream);
+    const xiaomiDesignBody = JSON.parse(xiaomiDesignUpstream.textBody);
+    assert.equal(xiaomiDesignBody.model, 'mimo-v2.5-tts-voicedesign');
+    assert.deepEqual(xiaomiDesignBody.messages, [
+      { role: 'user', content: '一位温暖自然的中文男声' },
+      { role: 'assistant', content: '设计音色沙盒测试语音' },
+    ]);
+    assert.equal(xiaomiDesignBody.audio.voice, undefined);
 
     const sttForm = new FormData();
     sttForm.append('model', 'noiz/noiz-transcribe');
@@ -415,6 +547,7 @@ async function runSandboxE2E() {
 
     assert.equal(serveLogs.includes(TEST_RAW_KEY), false, 'raw key leaked in sandbox logs');
     assert.equal(serveLogs.includes(TEST_B64_KEY), false, 'base64 key leaked in sandbox logs');
+    assert.equal(serveLogs.includes(TEST_XIAOMI_KEY), false, 'Xiaomi key leaked in sandbox logs');
 
     summary = {
       ok: true,

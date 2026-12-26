@@ -1,6 +1,6 @@
 # Magpie Media Providers
 
-Magpie Media Providers 是面向 Magpie 网关的多供应商媒体插件包，将上游语音、音频与音乐能力以标准网关 API 供应商形态接入（首期覆盖 Noiz，后续扩展小米等媒体厂商）。
+Magpie Media Providers 是面向 Magpie 网关的多供应商媒体插件包，将上游语音、音频与音乐能力以标准网关 API 供应商形态接入（当前覆盖 Noiz 与 Xiaomi，后续扩展其他媒体厂商）。
 
 ## Language
 
@@ -31,6 +31,10 @@ _Avoid_: `-asr` 模型、文本模型
 **协议封装对话模型（Protocol-Wrapped Chat Model）**:
 将上游不对应标准音频网关路由的媒体能力（如情绪增强、声音设计、异步音乐生成、翻唱、声线列表查询）封装为标准对话接口对外暴露的模型。
 _Avoid_: 通用聊天模型、MCP 工具
+
+**Xiaomi TTS 供应商（Xiaomi TTS Provider）**:
+将 Xiaomi MiMo 的 3 个 chat/completions 音频模型（预置音色、文字设计音色、参考音频克隆）暴露为 Magpie Speech 模型，并把 `/v1/audio/speech` 请求翻译为小米 chat 请求的供应商。
+_Avoid_: 通用聊天供应商、MCP 语音工具
 
 ### 声线与任务边界
 
