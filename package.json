@@ -1,0 +1,31 @@
+{
+  "name": "audio-plugin",
+  "version": "0.1.0",
+  "description": "Multi-provider Magpie media plugin package (starting with Noiz)",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./server": "./index.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "src"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "noiz",
+    "tts",
+    "asr",
+    "media"
+  ],
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
